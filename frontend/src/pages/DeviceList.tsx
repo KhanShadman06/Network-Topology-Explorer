@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, Trash2, Edit, X, Server, Router, Shield, HardDrive, Wifi } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { deviceAPI, Device } from '../services/api';
+import { deviceAPI, Device, DeviceConnectionSettings, DeviceServiceEndpoint } from '../services/api';
 
 const deviceTypeIcons: Record<string, any> = {
   router: Router,
@@ -20,10 +20,29 @@ const deviceTypeColors: Record<string, string> = {
   ap: 'bg-yellow-100 text-yellow-600',
 };
 
+const mikrotikServiceDefaults: DeviceServiceEndpoint[] = [
+  { name: 'api', port: 8728, available_from: '0.0.0.0/0', tls_version: 'any', enabled: false },
+  {
+    name: 'api-ssl',
+    port: 8729,
+    available_from: '0.0.0.0/0',
+    certificate: 'none',
+    tls_version: 'any',
+    enabled: false,
+  },
+  { name: 'ftp', port: 21, tls_version: 'any', enabled: true },
+  { name: 'ssh', port: 2203, tls_version: 'any', enabled: false },
+  { name: 'telnet', port: 23, tls_version: 'any', enabled: true },
+  { name: 'winbox', port: 8985, tls_version: 'any', enabled: false },
+  { name: 'www', port: 8090, tls_version: 'any', enabled: false },
+  { name: 'www-ssl', port: 443, certificate: 'none', tls_version: 'any', enabled: true },
+];
+
 export default function DeviceList() {
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingDevice, setEditingDevice] = useState<Device | null>(null);
+  const [serviceEndpoints, setServiceEndpoints] = useState<DeviceServiceEndpoint[]>([]);
   const queryClient = useQueryClient();
 
   const { data: devicesData, isLoading } = useQuery({
@@ -38,6 +57,7 @@ export default function DeviceList() {
       queryClient.invalidateQueries({ queryKey: ['topology'] });
       toast.success('Device added successfully! 🎉');
       setShowAddModal(false);
+      setServiceEndpoints([]);
     },
     onError: () => {
       toast.error('Failed to add device. Please try again.');
@@ -52,6 +72,7 @@ export default function DeviceList() {
       queryClient.invalidateQueries({ queryKey: ['topology'] });
       toast.success('Device updated successfully! ✅');
       setEditingDevice(null);
+      setServiceEndpoints([]);
     },
     onError: () => {
       toast.error('Failed to update device. Please try again.');
@@ -77,11 +98,22 @@ export default function DeviceList() {
       device.ip_address.includes(searchTerm) ||
       device.device_type.toLowerCase().includes(searchTerm.toLowerCase())
   );
+  useEffect(() => {
+    if (editingDevice) {
+      setServiceEndpoints(editingDevice.custom_attributes?.service_endpoints || []);
+    } else if (showAddModal) {
+      setServiceEndpoints([]);
+    }
+  }, [editingDevice, showAddModal]);
+  const editingConnectionSettings: DeviceConnectionSettings =
+    editingDevice?.custom_attributes?.connection_settings || {};
+  const editingConnectionProtocol = editingDevice?.custom_attributes?.connection_protocol || '';
+  const editingConnectionNotes = editingDevice?.custom_attributes?.connection_notes || '';
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
-    const data = {
+    const data: Partial<Device> = {
       hostname: formData.get('hostname') as string,
       ip_address: formData.get('ip_address') as string,
       management_ip: formData.get('management_ip') as string || undefined,
@@ -90,6 +122,95 @@ export default function DeviceList() {
       model: formData.get('model') as string || undefined,
       location: formData.get('location') as string || undefined,
     };
+    const parsePortValue = (value: FormDataEntryValue | null) => {
+      if (!value || typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      if (!trimmed) return undefined;
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    const customAttributesPayload: Record<string, any> = editingDevice?.custom_attributes
+      ? { ...editingDevice.custom_attributes }
+      : {};
+    const connectionSettingsPayload: Record<string, any> = editingDevice?.custom_attributes?.connection_settings
+      ? { ...editingDevice.custom_attributes.connection_settings }
+      : {};
+
+    const sshPort = parsePortValue(formData.get('ssh_port'));
+    if (sshPort !== undefined) {
+      connectionSettingsPayload.ssh_port = sshPort;
+    } else {
+      delete connectionSettingsPayload.ssh_port;
+    }
+
+    const snmpPort = parsePortValue(formData.get('snmp_port'));
+    if (snmpPort !== undefined) {
+      connectionSettingsPayload.snmp_port = snmpPort;
+    } else {
+      delete connectionSettingsPayload.snmp_port;
+    }
+
+    const apiPort = parsePortValue(formData.get('api_port'));
+    if (apiPort !== undefined) {
+      connectionSettingsPayload.api_port = apiPort;
+    } else {
+      delete connectionSettingsPayload.api_port;
+    }
+
+    if (Object.keys(connectionSettingsPayload).length > 0) {
+      customAttributesPayload.connection_settings = connectionSettingsPayload;
+    } else {
+      delete customAttributesPayload.connection_settings;
+    }
+
+    const connectionProtocolValue = formData.get('connection_protocol');
+    const connectionProtocol =
+      typeof connectionProtocolValue === 'string' ? connectionProtocolValue : '';
+    if (connectionProtocol) {
+      customAttributesPayload.connection_protocol = connectionProtocol;
+    } else {
+      delete customAttributesPayload.connection_protocol;
+    }
+
+    const connectionNotesValue = formData.get('connection_notes');
+    const connectionNotes =
+      typeof connectionNotesValue === 'string' ? connectionNotesValue.trim() : '';
+    if (connectionNotes) {
+      customAttributesPayload.connection_notes = connectionNotes;
+    } else {
+      delete customAttributesPayload.connection_notes;
+    }
+
+    const sanitizedServiceEndpoints = serviceEndpoints
+      .map((endpoint) => {
+        const name = (endpoint.name || '').trim();
+        const port = typeof endpoint.port === 'number' && Number.isFinite(endpoint.port) ? endpoint.port : undefined;
+        const available_from = endpoint.available_from?.trim() || undefined;
+        const certificate = endpoint.certificate?.trim() || undefined;
+        const tls_version = endpoint.tls_version?.trim() || undefined;
+        const enabled = endpoint.enabled ?? true;
+        return {
+          name,
+          port,
+          available_from,
+          certificate,
+          tls_version,
+          enabled,
+        };
+      })
+      .filter((endpoint) => endpoint.name && endpoint.port);
+
+    if (sanitizedServiceEndpoints.length > 0) {
+      customAttributesPayload.service_endpoints = sanitizedServiceEndpoints;
+    } else {
+      delete customAttributesPayload.service_endpoints;
+    }
+
+    if (Object.keys(customAttributesPayload).length > 0) {
+      data.custom_attributes = customAttributesPayload;
+    } else if (editingDevice?.custom_attributes) {
+      data.custom_attributes = {};
+    }
 
     if (editingDevice) {
       updateMutation.mutate({ id: editingDevice.id, data });
@@ -102,6 +223,44 @@ export default function DeviceList() {
     if (window.confirm(`Are you sure you want to delete "${hostname}"? This action cannot be undone.`)) {
       deleteMutation.mutate(id);
     }
+  };
+
+  const handleCloseModal = () => {
+    setShowAddModal(false);
+    setEditingDevice(null);
+    setServiceEndpoints([]);
+  };
+
+  const handleAddServiceRow = () => {
+    setServiceEndpoints((prev) => [
+      ...prev,
+      { name: '', port: undefined, available_from: '', tls_version: 'any', enabled: true },
+    ]);
+  };
+
+  const handleRemoveServiceRow = (index: number) => {
+    setServiceEndpoints((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const updateServiceEndpoint = (index: number, updates: Partial<DeviceServiceEndpoint>) => {
+    setServiceEndpoints((prev) => {
+      const updated = [...prev];
+      const current = updated[index] || {};
+      updated[index] = { ...current, ...updates };
+      return updated;
+    });
+  };
+
+  const handleServicePortChange = (index: number, value: string) => {
+    const trimmed = value.trim();
+    const parsed = trimmed === '' ? undefined : Number(trimmed);
+    updateServiceEndpoint(index, {
+      port: typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : undefined,
+    });
+  };
+
+  const handleLoadMikrotikDefaults = () => {
+    setServiceEndpoints(mikrotikServiceDefaults.map((svc) => ({ ...svc })));
   };
 
   return (
@@ -119,7 +278,11 @@ export default function DeviceList() {
           />
         </div>
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={() => {
+            setEditingDevice(null);
+            setServiceEndpoints([]);
+            setShowAddModal(true);
+          }}
           className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-md hover:shadow-lg"
           title="Add a new network device to your infrastructure"
         >
@@ -164,6 +327,22 @@ export default function DeviceList() {
           {filteredDevices.map((device) => {
             const Icon = deviceTypeIcons[device.device_type] || HardDrive;
             const colorClass = deviceTypeColors[device.device_type] || 'bg-gray-100 text-gray-600';
+            const connectionSettings = device.custom_attributes?.connection_settings;
+            const connectionProtocol = device.custom_attributes?.connection_protocol;
+            const portBadges: string[] = [];
+            if (connectionSettings?.ssh_port) {
+              portBadges.push(`SSH ${connectionSettings.ssh_port}`);
+            }
+            if (connectionSettings?.snmp_port) {
+              portBadges.push(`SNMP ${connectionSettings.snmp_port}`);
+            }
+            if (connectionSettings?.api_port) {
+              portBadges.push(`API ${connectionSettings.api_port}`);
+            }
+            const deviceServiceEndpoints = device.custom_attributes?.service_endpoints || [];
+            const enabledServiceBadges = deviceServiceEndpoints
+              .filter((service) => service.enabled !== false && service.name && service.port)
+              .map((service) => `${service.name} (${service.port})`);
             
             return (
               <div
@@ -218,6 +397,42 @@ export default function DeviceList() {
                       <span className="font-medium text-gray-700">{device.location}</span>
                     </div>
                   )}
+                  {connectionProtocol && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Protocol:</span>
+                      <span className="font-medium text-gray-700 uppercase">
+                        {connectionProtocol}
+                      </span>
+                    </div>
+                  )}
+                  {portBadges.length > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Ports:</span>
+                      <span className="font-medium text-gray-700 text-right">
+                        {portBadges.join(' • ')}
+                      </span>
+                    </div>
+                  )}
+                  {enabledServiceBadges.length > 0 && (
+                    <div>
+                      <span className="text-gray-500">Services:</span>
+                      <div className="text-gray-700 font-medium text-sm flex flex-wrap gap-1 mt-1">
+                        {enabledServiceBadges.slice(0, 3).map((badge) => (
+                          <span
+                            key={badge}
+                            className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full"
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                        {enabledServiceBadges.length > 3 && (
+                          <span className="text-gray-500">
+                            +{enabledServiceBadges.length - 3} more
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center pt-2 border-t">
                     <span className="text-gray-500">Status:</span>
                     <span
@@ -248,10 +463,7 @@ export default function DeviceList() {
                 {editingDevice ? 'Edit Device' : 'Add New Device'}
               </h3>
               <button
-                onClick={() => {
-                  setShowAddModal(false);
-                  setEditingDevice(null);
-                }}
+                onClick={handleCloseModal}
                 className="p-1 hover:bg-gray-100 rounded"
               >
                 <X className="w-5 h-5" />
@@ -370,13 +582,213 @@ export default function DeviceList() {
                 <p className="text-xs text-gray-500 mt-1">Physical location of the device</p>
               </div>
 
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 space-y-4">
+                <div>
+                  <h4 className="text-md font-semibold text-gray-800">Connection Settings</h4>
+                  <p className="text-sm text-gray-500">
+                    Optional overrides for how this platform should reach the device
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Preferred Protocol
+                    </label>
+                    <select
+                      name="connection_protocol"
+                      defaultValue={editingConnectionProtocol}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    >
+                      <option value="">Select protocol (optional)</option>
+                      <option value="ssh">SSH</option>
+                      <option value="telnet">Telnet</option>
+                      <option value="api">API</option>
+                      <option value="snmp">SNMP</option>
+                      <option value="other">Other</option>
+                    </select>
+                    <p className="text-xs text-gray-500 mt-1">Used for runbooks & automations</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      SSH / Telnet Port
+                    </label>
+                    <input
+                      type="number"
+                      name="ssh_port"
+                      defaultValue={editingConnectionSettings.ssh_port ?? ''}
+                      placeholder="22 (default)"
+                      min={1}
+                      max={65535}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Leave blank to use default (22)</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      SNMP Port
+                    </label>
+                    <input
+                      type="number"
+                      name="snmp_port"
+                      defaultValue={editingConnectionSettings.snmp_port ?? ''}
+                      placeholder="161 (default)"
+                      min={1}
+                      max={65535}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Leave blank to use default (161)</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      API Port
+                    </label>
+                    <input
+                      type="number"
+                      name="api_port"
+                      defaultValue={editingConnectionSettings.api_port ?? ''}
+                      placeholder="443"
+                      min={1}
+                      max={65535}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Optional. Use for REST/NETCONF access.</p>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Connection Notes
+                  </label>
+                  <textarea
+                    name="connection_notes"
+                    defaultValue={editingConnectionNotes}
+                    rows={3}
+                    placeholder="Any special instructions (jump host, VLAN, cabling details, etc.)"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 space-y-4">
+                <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                  <div>
+                    <h4 className="text-md font-semibold text-gray-800">Service Endpoints</h4>
+                    <p className="text-sm text-gray-500">
+                      Track Mikrotik/RouterOS service ports, source filters, and TLS requirements.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleLoadMikrotikDefaults}
+                      className="px-3 py-1.5 text-sm border border-gray-300 rounded-md text-gray-700 hover:bg-gray-100"
+                    >
+                      Load MikroTik defaults
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddServiceRow}
+                      className="px-3 py-1.5 text-sm border border-blue-200 text-blue-600 rounded-md hover:bg-blue-50"
+                    >
+                      Add Service
+                    </button>
+                  </div>
+                </div>
+                {serviceEndpoints.length === 0 ? (
+                  <p className="text-sm text-gray-500">No services defined yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {serviceEndpoints.map((endpoint, index) => (
+                      <div
+                        key={`${endpoint.name || 'service'}-${index}`}
+                        className="bg-white border border-gray-200 rounded-lg p-3 space-y-3"
+                      >
+                        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                          <h5 className="font-semibold text-gray-800">
+                            Service {index + 1}: {endpoint.name || 'Unnamed'}
+                          </h5>
+                          <div className="flex items-center gap-3">
+                            <label className="inline-flex items-center text-sm text-gray-600">
+                              <input
+                                type="checkbox"
+                                className="mr-2 rounded border-gray-300"
+                                checked={endpoint.enabled ?? true}
+                                onChange={(e) => updateServiceEndpoint(index, { enabled: e.target.checked })}
+                              />
+                              Enabled
+                            </label>
+                            <button
+                              type="button"
+                              className="text-red-500 text-sm hover:text-red-600"
+                              onClick={() => handleRemoveServiceRow(index)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                            <input
+                              type="text"
+                              value={endpoint.name || ''}
+                              onChange={(e) => updateServiceEndpoint(index, { name: e.target.value })}
+                              placeholder="e.g., api-ssl"
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Port</label>
+                            <input
+                              type="number"
+                              value={endpoint.port ?? ''}
+                              onChange={(e) => handleServicePortChange(index, e.target.value)}
+                              min={1}
+                              max={65535}
+                              placeholder="8728"
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Available From</label>
+                            <input
+                              type="text"
+                              value={endpoint.available_from || ''}
+                              onChange={(e) => updateServiceEndpoint(index, { available_from: e.target.value })}
+                              placeholder="0.0.0.0/0"
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Certificate</label>
+                            <input
+                              type="text"
+                              value={endpoint.certificate || ''}
+                              onChange={(e) => updateServiceEndpoint(index, { certificate: e.target.value })}
+                              placeholder="none"
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">TLS Version</label>
+                            <input
+                              type="text"
+                              value={endpoint.tls_version || ''}
+                              onChange={(e) => updateServiceEndpoint(index, { tls_version: e.target.value })}
+                              placeholder="any"
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end space-x-3 pt-4 border-t">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowAddModal(false);
-                    setEditingDevice(null);
-                  }}
+                  onClick={handleCloseModal}
                   className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
                 >
                   Cancel

@@ -32,6 +32,19 @@ class DeviceConnectionService:
         try:
             # Test TCP connectivity on common ports (SSH, SNMP, HTTP)
             ports_to_test = [22, 161, 80, 443]
+            connection_settings = self._get_connection_settings(device)
+            custom_ports = [
+                self._parse_port(connection_settings.get("ssh_port")),
+                self._parse_port(connection_settings.get("snmp_port")),
+                self._parse_port(connection_settings.get("api_port"))
+            ]
+            for port in custom_ports:
+                if port and port not in ports_to_test:
+                    ports_to_test.append(port)
+            for port in self._get_service_ports(device):
+                if port not in ports_to_test:
+                    ports_to_test.append(port)
+
             reachable = False
             open_ports = []
             
@@ -77,6 +90,7 @@ class DeviceConnectionService:
             
             # Determine device type
             device_type = self._map_vendor_to_netmiko(device.vendor, device.device_type)
+            ssh_port = self._get_connection_port(device, "ssh_port", settings.DEFAULT_SSH_PORT)
             
             # Connection parameters
             connection_params = {
@@ -84,7 +98,7 @@ class DeviceConnectionService:
                 'host': str(device.ip_address),
                 'username': credentials.username,
                 'password': credentials.password_encrypted.decode() if credentials.password_encrypted else '',
-                'port': settings.DEFAULT_SSH_PORT,
+                'port': ssh_port,
                 'timeout': settings.SSH_TIMEOUT,
                 'session_log': f'/tmp/netmiko_{device.hostname}.log'
             }
@@ -186,6 +200,7 @@ class DeviceConnectionService:
             )
             
             community = device.credentials.snmp_community_encrypted.decode()
+            snmp_port = self._get_connection_port(device, "snmp_port", settings.DEFAULT_SNMP_PORT)
             
             # OIDs to query
             oids = {
@@ -201,7 +216,7 @@ class DeviceConnectionService:
                 iterator = getCmd(
                     SnmpEngine(),
                     CommunityData(community, mpModel=1),  # SNMPv2c
-                    UdpTransportTarget((str(device.ip_address), 161), timeout=5),
+                    UdpTransportTarget((str(device.ip_address), snmp_port), timeout=5),
                     ContextData(),
                     ObjectType(ObjectIdentity(oid))
                 )
@@ -236,6 +251,45 @@ class DeviceConnectionService:
         return self.execute_commands(device_id, [command])
     
     # Helper methods
+
+    def _get_connection_settings(self, device: Device) -> Dict[str, Any]:
+        """Return per-device connection settings stored in custom_attributes"""
+        attributes = device.custom_attributes or {}
+        if isinstance(attributes, dict):
+            settings = attributes.get("connection_settings")
+            if isinstance(settings, dict):
+                return settings
+        return {}
+
+    def _get_connection_port(self, device: Device, key: str, default: int) -> int:
+        """Return a validated port number for a given key or default"""
+        connection_settings = self._get_connection_settings(device)
+        port = self._parse_port(connection_settings.get(key))
+        return port if port else default
+
+    def _parse_port(self, value: Any) -> Optional[int]:
+        """Convert a value to a valid TCP/UDP port if possible"""
+        try:
+            port = int(value)
+            if 1 <= port <= 65535:
+                return port
+        except (TypeError, ValueError):
+            pass
+        return None
+
+    def _get_service_ports(self, device: Device) -> List[int]:
+        """Extract custom service ports from device attributes"""
+        attributes = device.custom_attributes or {}
+        ports: List[int] = []
+        if isinstance(attributes, dict):
+            service_endpoints = attributes.get("service_endpoints")
+            if isinstance(service_endpoints, list):
+                for endpoint in service_endpoints:
+                    if isinstance(endpoint, dict):
+                        port = self._parse_port(endpoint.get("port"))
+                        if port:
+                            ports.append(port)
+        return ports
     
     def _map_vendor_to_netmiko(self, vendor: str, device_type: str) -> str:
         """Map vendor to Netmiko device type"""

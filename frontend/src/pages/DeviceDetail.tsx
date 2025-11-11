@@ -35,6 +35,19 @@ export default function DeviceDetail() {
     );
   }
 
+  const connectionSettings = device.custom_attributes?.connection_settings;
+  const connectionProtocol = device.custom_attributes?.connection_protocol;
+  const connectionNotes = device.custom_attributes?.connection_notes;
+  const serviceEndpoints = device.custom_attributes?.service_endpoints || [];
+  const hasConnectionInfo =
+    !!connectionProtocol ||
+    !!connectionNotes ||
+    !!(
+      connectionSettings &&
+      (connectionSettings.ssh_port || connectionSettings.snmp_port || connectionSettings.api_port)
+    );
+  const hasServiceEndpoints = serviceEndpoints.length > 0;
+
   return (
     <div className="space-y-6">
       {/* Back Button */}
@@ -126,6 +139,85 @@ export default function DeviceDetail() {
           </div>
         </div>
       </div>
+
+      {hasConnectionInfo && (
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <h2 className="text-lg font-semibold text-gray-800 mb-4">Connection Settings</h2>
+          <div className="space-y-3">
+            {connectionProtocol && (
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-gray-600">Preferred Protocol:</span>
+                <span className="font-medium text-gray-800 uppercase">{connectionProtocol}</span>
+              </div>
+            )}
+            {connectionSettings?.ssh_port && (
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-gray-600">SSH/Telnet Port:</span>
+                <span className="font-medium text-gray-800">{connectionSettings.ssh_port}</span>
+              </div>
+            )}
+            {connectionSettings?.snmp_port && (
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-gray-600">SNMP Port:</span>
+                <span className="font-medium text-gray-800">{connectionSettings.snmp_port}</span>
+              </div>
+            )}
+            {connectionSettings?.api_port && (
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-gray-600">API Port:</span>
+                <span className="font-medium text-gray-800">{connectionSettings.api_port}</span>
+              </div>
+            )}
+            {connectionNotes && (
+              <div>
+                <span className="text-gray-600 block mb-1">Notes:</span>
+                <p className="text-gray-800 whitespace-pre-line">{connectionNotes}</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {hasServiceEndpoints && (
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <h2 className="text-lg font-semibold text-gray-800 mb-4">Service Ports</h2>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 text-sm">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">Name</th>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">Port</th>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">Available From</th>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">Certificate</th>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">TLS Version</th>
+                  <th className="px-4 py-2 text-left font-semibold text-gray-600">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {serviceEndpoints.map((service, index) => (
+                  <tr key={`${service.name || 'service'}-${index}`}>
+                    <td className="px-4 py-2 text-gray-800 capitalize">{service.name || '—'}</td>
+                    <td className="px-4 py-2 text-gray-800">{service.port ?? '—'}</td>
+                    <td className="px-4 py-2 text-gray-600">{service.available_from || '—'}</td>
+                    <td className="px-4 py-2 text-gray-600">{service.certificate || '—'}</td>
+                    <td className="px-4 py-2 text-gray-600">{service.tls_version || '—'}</td>
+                    <td className="px-4 py-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          service.enabled === false
+                            ? 'bg-gray-100 text-gray-600'
+                            : 'bg-green-100 text-green-700'
+                        }`}
+                      >
+                        {service.enabled === false ? 'Disabled' : 'Enabled'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -18,6 +18,29 @@ api.interceptors.response.use(
   }
 );
 
+export interface DeviceConnectionSettings {
+  ssh_port?: number;
+  snmp_port?: number;
+  api_port?: number;
+}
+
+export interface DeviceServiceEndpoint {
+  name: string;
+  port?: number;
+  available_from?: string;
+  certificate?: string;
+  tls_version?: string;
+  enabled?: boolean;
+}
+
+export interface DeviceCustomAttributes {
+  connection_protocol?: string;
+  connection_settings?: DeviceConnectionSettings;
+  connection_notes?: string;
+  service_endpoints?: DeviceServiceEndpoint[];
+  [key: string]: any;
+}
+
 export interface Device {
   id: string;
   hostname: string;
@@ -29,6 +52,7 @@ export interface Device {
   os_version?: string;
   serial_number?: string;
   location?: string;
+  custom_attributes?: DeviceCustomAttributes;
   status: string;
   last_discovered?: string;
   last_seen?: string;
